@@ -1,0 +1,46 @@
+generator client {
+  provider = "prisma-client-js"
+  adapter  = "prisma-adapter-pg"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Monitor {
+  id          String        @id @default(cuid())
+  name        String
+  url         String
+  type        String        @default("http") // http, tcp, udp, ping
+  port        Int?          // Optional, for tcp/udp
+  interval    Int           @default(60)
+  status      String        @default("unknown") // up, down, unknown
+  lastChecked DateTime?
+  responseTime Int          @default(0)
+  certExpiry  DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  results     CheckResult[]
+}
+
+model CheckResult {
+  id           String   @id @default(cuid())
+  monitorId    String
+  monitor      Monitor  @relation(fields: [monitorId], references: [id], onDelete: Cascade)
+  status       String   // up, down
+  responseTime Int
+  createdAt    DateTime @default(now())
+
+  @@index([monitorId])
+  @@index([createdAt])
+}
+
+model Settings {
+  id            String   @id @default("global")
+  retentionDays Int      @default(30)
+  logoUrl       String?
+  adminPassword String?
+  timezone      String   @default("UTC")
+  timeFormat    String   @default("24h") // 12h or 24h
+  updatedAt     DateTime @updatedAt
+}

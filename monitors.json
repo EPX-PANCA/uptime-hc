@@ -1,0 +1,11 @@
+[
+  {
+    "id": "890deb04-40f7-4075-891b-cbcee2b985d8",
+    "name": "google.com",
+    "url": "https://google.com",
+    "interval": 60,
+    "status": "up",
+    "lastChecked": "2026-01-18T06:14:56.480Z",
+    "responseTime": 1693
+  }
+]

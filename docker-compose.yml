@@ -1,0 +1,31 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: uptime_db
+    environment:
+      POSTGRES_USER: uptime_user
+      POSTGRES_PASSWORD: uptime_password
+      POSTGRES_DB: uptime_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: always
+
+  web:
+    build: .
+    container_name: uptime_web
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: "postgresql://uptime_user:uptime_password@db:5432/uptime_db?schema=public"
+      ADMIN_PASSWORD: "supersecretpassword"
+      JWT_SECRET: "complex_secret_key_at_least_32_characters_long"
+    depends_on:
+      - db
+    restart: always
+
+volumes:
+  postgres_data:
