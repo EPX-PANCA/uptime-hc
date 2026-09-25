@@ -18,8 +18,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Uptime Health Check",
-  description: "Monitor your services status",
+  title: "Uptime HC",
+  description: "Real-time uptime, latency, and SSL monitoring with anti-flap checks.",
 };
 
 export default function RootLayout({
@@ -28,13 +28,20 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `try{document.documentElement.setAttribute('data-theme',localStorage.getItem('theme')||'dark')}catch(e){}`,
+          }}
+        />
+      </head>
       <body className={`${geistSans.variable} ${geistMono.variable}`}>
         <ThemeProvider>
           <SettingsProvider>
             <AuthProvider>
-              <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
-                <main className="container" style={{ flex: 1 }}>
+              <div className="app-shell">
+                <main className="container">
                   <Navbar />
                   {children}
                 </main>

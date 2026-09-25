@@ -1,188 +1,258 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis, CartesianGrid } from 'recharts';
-import { Monitor } from '@/app/types';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { ArrowLeft, RefreshCw } from 'lucide-react';
+import { Monitor } from '@/app/types';
 import { useSettings } from '@/app/components/SettingsProvider';
+import UptimeBar from '@/app/components/UptimeBar';
+
+type ResultRow = {
+    id: string;
+    status: string;
+    responseTime: number;
+    createdAt: string;
+    message?: string | null;
+    time?: string;
+    fullTime?: string;
+};
+
+function findIncidents(rows: ResultRow[]) {
+    const incidents: { start: string; end: string; count: number; ongoing: boolean }[] = [];
+    let current: { start: string; end: string; count: number; ongoing: boolean } | null = null;
+
+    for (const row of [...rows].reverse()) {
+        if (row.status === 'down') {
+            if (!current) {
+                current = { start: row.createdAt, end: row.createdAt, count: 1, ongoing: true };
+            } else {
+                current.end = row.createdAt;
+                current.count += 1;
+            }
+        } else if (current) {
+            current.ongoing = false;
+            incidents.push(current);
+            current = null;
+        }
+    }
+
+    if (current) incidents.push(current);
+    return incidents.reverse();
+}
 
 export default function MonitorDetails({ params }: { params: Promise<{ id: string }> }) {
     const { formatDate } = useSettings();
     const [monitor, setMonitor] = useState<Monitor | null>(null);
-    const [chartData, setChartData] = useState<any[]>([]);
-    const [tableData, setTableData] = useState<any[]>([]);
+    const [chartData, setChartData] = useState<ResultRow[]>([]);
+    const [tableData, setTableData] = useState<ResultRow[]>([]);
     const [loading, setLoading] = useState(true);
-    const [id, setId] = useState<string>('');
-
-    // Pagination state
+    const [checking, setChecking] = useState(false);
+    const [id, setId] = useState('');
     const [page, setPage] = useState(1);
-    const limit = 10;
     const [total, setTotal] = useState(0);
+    const limit = 10;
 
     useEffect(() => {
-        (async () => {
-            const r = await params;
-            setId(r.id);
-        })();
+        params.then((r) => setId(r.id));
     }, [params]);
+
+    const loadMonitor = async (monitorId: string) => {
+        const res = await fetch(`/api/monitors/${monitorId}`, { cache: 'no-store' });
+        if (res.ok) setMonitor(await res.json());
+        else setMonitor(null);
+        setLoading(false);
+    };
 
     useEffect(() => {
         if (!id) return;
-
-        // Fetch monitor details
-        fetch(`/api/monitors/${id}`)
-            .then(res => res.ok ? res.json() : null)
-            .then(data => setMonitor(data))
-            .finally(() => setLoading(false));
-
-        // Initial fetch for chart (Last 50 items)
+        loadMonitor(id);
         fetch(`/api/monitors/${id}/results?take=50`)
-            .then(res => res.ok ? res.json() : { data: [] })
-            .then(json => {
-                const results = json.data;
-                const formatted = results.reverse().map((r: any) => ({
+            .then((res) => (res.ok ? res.json() : { data: [] }))
+            .then((json) => {
+                const formatted = json.data.reverse().map((r: ResultRow) => ({
                     ...r,
                     time: formatDate(r.createdAt, 'time'),
-                    fullTime: formatDate(r.createdAt, 'full')
+                    fullTime: formatDate(r.createdAt, 'full'),
                 }));
                 setChartData(formatted);
             });
-
     }, [id, formatDate]);
 
-    // Fetch table data when page changes
     useEffect(() => {
         if (!id) return;
         const skip = (page - 1) * limit;
         fetch(`/api/monitors/${id}/results?take=${limit}&skip=${skip}`)
-            .then(res => res.ok ? res.json() : { data: [], total: 0 })
-            .then(json => {
-                const formatted = json.data.map((r: any) => ({
-                    ...r,
-                    fullTime: formatDate(r.createdAt, 'full')
-                }));
-                setTableData(formatted);
+            .then((res) => (res.ok ? res.json() : { data: [], total: 0 }))
+            .then((json) => {
+                setTableData(
+                    json.data.map((r: ResultRow) => ({
+                        ...r,
+                        fullTime: formatDate(r.createdAt, 'full'),
+                    }))
+                );
                 setTotal(json.total);
             });
     }, [id, page, formatDate]);
 
-    if (loading) return <div className="container" style={{ paddingTop: '4rem', textAlign: 'center' }}>Loading metrics...</div>;
-    if (!monitor) return <div className="container">Monitor not found</div>;
-
-    // Use chart data for overview stats (last 50)
-    const uptimeCount = chartData.filter(r => r.status === 'up').length;
+    const incidents = useMemo(() => findIncidents(chartData), [chartData]);
+    const uptimeCount = chartData.filter((r) => r.status === 'up').length;
     const totalCount = chartData.length;
-    const uptimeWithNoData = totalCount === 0 ? 100 : (uptimeCount / totalCount) * 100;
+    const uptime = totalCount === 0 ? 100 : (uptimeCount / totalCount) * 100;
     const avgResponse = totalCount === 0 ? 0 : chartData.reduce((acc, curr) => acc + curr.responseTime, 0) / totalCount;
-
     const totalPages = Math.ceil(total / limit);
+    const statusClass = monitor && ['up', 'down', 'degraded'].includes(monitor.status) ? monitor.status : 'unknown';
+
+    const recheck = async () => {
+        if (!id) return;
+        setChecking(true);
+        try {
+            await fetch('/api/check', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id }),
+            });
+            await loadMonitor(id);
+        } finally {
+            setChecking(false);
+        }
+    };
+
+    if (loading) {
+        return <div className="skeleton" style={{ height: 280, marginTop: '1rem' }} />;
+    }
+
+    if (!monitor) {
+        return <div className="empty-state">Monitor not found.</div>;
+    }
 
     return (
         <div>
-            <div style={{ marginBottom: '2rem' }}>
-                <Link href="/" style={{ color: 'var(--text-muted)', fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    ← Back to Dashboard
-                </Link>
-            </div>
+            <Link href="/" className="back-link">
+                <ArrowLeft size={16} /> Back to dashboard
+            </Link>
 
-            <div style={{ background: 'var(--bg-card)', padding: '2rem', borderRadius: 'var(--radius-lg)', border: '1px solid var(--border-color)', marginBottom: '2rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+            <section className="health-hero glass">
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '1rem', alignItems: 'flex-start', flexWrap: 'wrap' }}>
                     <div>
-                        <h1 style={{ fontSize: '2rem', fontWeight: 700, marginBottom: '0.5rem' }}>{monitor.name}</h1>
-                        <a href={monitor.url} target="_blank" className="monitor-url" style={{ fontSize: '1rem' }}>{monitor.url}</a>
+                        <div className="health-kicker">
+                            {monitor.type.toUpperCase()}
+                            {monitor.port ? ` :${monitor.port}` : ''} · retry {monitor.retries} · confirm {monitor.failThreshold}
+                        </div>
+                        <h1 className="page-title" style={{ marginBottom: 6 }}>
+                            {monitor.name}
+                        </h1>
+                        <a href={monitor.type === 'http' ? monitor.url : undefined} target="_blank" rel="noopener noreferrer" className="monitor-url" style={{ maxWidth: 480, fontSize: '0.95rem' }}>
+                            {monitor.url}
+                        </a>
                     </div>
-                    <div className={`status-badge ${monitor.status === 'down' ? 'status-down' : 'status-up'}`} style={{ fontSize: '1rem', padding: '0.5rem 1rem' }}>
-                        {monitor.status.toUpperCase()}
+                    <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center' }}>
+                        <span className={`status-pill status-${statusClass}`}>{monitor.status}</span>
+                        <button className="btn btn-secondary" onClick={recheck} disabled={checking}>
+                            <RefreshCw size={15} /> {checking ? 'Checking…' : 'Recheck'}
+                        </button>
                     </div>
                 </div>
-
-                <div className="dashboard-grid" style={{ marginTop: '2rem', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))' }}>
-                    <div className="monitor-card" style={{ textAlign: 'center' }}>
-                        <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>Uptime (Last 50)</div>
-                        <div style={{ fontSize: '1.5rem', fontWeight: 700, marginTop: '0.5rem', color: uptimeWithNoData > 90 ? 'var(--color-success)' : 'var(--color-warning)' }}>
-                            {uptimeWithNoData.toFixed(1)}%
+                <div style={{ marginTop: '1.1rem' }}>
+                    <UptimeBar history={monitor.history} />
+                </div>
+                <div className="metric-grid">
+                    <div className="metric-card">
+                        <div style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>Uptime (last 50)</div>
+                        <div className="stat-value" style={{ fontSize: '1.5rem', color: uptime > 90 ? 'var(--color-success)' : 'var(--color-warning)' }}>
+                            {uptime.toFixed(1)}%
                         </div>
                     </div>
-                    <div className="monitor-card" style={{ textAlign: 'center' }}>
-                        <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>Avg Latency</div>
-                        <div style={{ fontSize: '1.5rem', fontWeight: 700, marginTop: '0.5rem' }}>
-                            {Math.round(avgResponse)}ms
-                        </div>
+                    <div className="metric-card">
+                        <div style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>Avg latency</div>
+                        <div className="stat-value" style={{ fontSize: '1.5rem' }}>{Math.round(avgResponse)}ms</div>
                     </div>
-                    <div className="monitor-card" style={{ textAlign: 'center' }}>
-                        <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>Last Checked</div>
-                        <div style={{ fontSize: '1.25rem', fontWeight: 600, marginTop: '0.5rem' }}>
-                            {monitor.lastChecked ? formatDate(monitor.lastChecked) : '-'}
+                    <div className="metric-card">
+                        <div style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>Last checked</div>
+                        <div style={{ fontWeight: 650, marginTop: 8 }}>{monitor.lastChecked ? formatDate(monitor.lastChecked) : '—'}</div>
+                    </div>
+                    <div className="metric-card">
+                        <div style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>Last error</div>
+                        <div style={{ fontWeight: 650, marginTop: 8, color: monitor.lastError ? 'var(--color-error)' : 'var(--text-main)' }}>
+                            {monitor.lastError || 'None'}
                         </div>
                     </div>
                 </div>
-            </div>
+            </section>
 
-            <h3 style={{ marginBottom: '1rem', fontSize: '1.25rem' }}>Response Time (ms)</h3>
-            <div style={{ height: '300px', background: 'var(--bg-card)', padding: '1rem', borderRadius: 'var(--radius-md)', marginBottom: '3rem', border: '1px solid var(--border-color)' }}>
-                <ResponsiveContainer width="100%" height="100%">
+            <h3 className="section-title">Response time</h3>
+            <div className="chart-card glass">
+                <ResponsiveContainer width="100%" height={300}>
                     <AreaChart data={chartData}>
                         <defs>
                             <linearGradient id="colorRt" x1="0" y1="0" x2="0" y2="1">
-                                <stop offset="5%" stopColor="#6366f1" stopOpacity={0.3} />
-                                <stop offset="95%" stopColor="#6366f1" stopOpacity={0} />
+                                <stop offset="5%" stopColor="#22d3ee" stopOpacity={0.35} />
+                                <stop offset="95%" stopColor="#22d3ee" stopOpacity={0} />
                             </linearGradient>
                         </defs>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#27272a" vertical={false} />
+                        <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
                         <XAxis dataKey="time" stroke="#71717a" fontSize={12} tickLine={false} axisLine={false} minTickGap={30} />
                         <YAxis stroke="#71717a" fontSize={12} tickLine={false} axisLine={false} />
                         <Tooltip
-                            contentStyle={{ backgroundColor: '#18181b', borderColor: '#27272a', borderRadius: '8px' }}
+                            contentStyle={{ backgroundColor: '#12121c', borderColor: 'rgba(255,255,255,0.08)', borderRadius: 12 }}
                             itemStyle={{ color: '#fff' }}
-                            labelStyle={{ color: '#a1a1aa', marginBottom: '0.25rem' }}
+                            labelStyle={{ color: '#a1a1aa' }}
                         />
-                        <Area type="monotone" dataKey="responseTime" stroke="#6366f1" strokeWidth={2} fillOpacity={1} fill="url(#colorRt)" />
+                        <Area type="monotone" dataKey="responseTime" stroke="#22d3ee" strokeWidth={2} fillOpacity={1} fill="url(#colorRt)" />
                     </AreaChart>
                 </ResponsiveContainer>
             </div>
 
-            <h3 style={{ marginBottom: '1rem', fontSize: '1.25rem' }}>Check History</h3>
-            <div style={{ background: 'var(--bg-card)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-color)', overflow: 'hidden' }}>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
-                    <thead style={{ background: 'rgba(255,255,255,0.02)', borderBottom: '1px solid var(--border-color)' }}>
+            <h3 className="section-title">Recent incidents</h3>
+            <div className="panel glass">
+                {incidents.length === 0 && <div style={{ color: 'var(--text-muted)' }}>No confirmed down streaks in the last 50 checks.</div>}
+                {incidents.map((incident, i) => (
+                    <div className="incident" key={`${incident.start}-${i}`}>
+                        <div>
+                            <strong>{incident.ongoing ? 'Ongoing outage' : 'Resolved outage'}</strong>
+                            <div style={{ color: 'var(--text-muted)', fontSize: '0.82rem', marginTop: 4 }}>
+                                {formatDate(incident.start)} → {formatDate(incident.end)} · {incident.count} failed checks
+                            </div>
+                        </div>
+                        <span className={`status-pill ${incident.ongoing ? 'status-down' : 'status-up'}`}>
+                            {incident.ongoing ? 'live' : 'closed'}
+                        </span>
+                    </div>
+                ))}
+            </div>
+
+            <h3 className="section-title">Check history</h3>
+            <div className="table-card glass" style={{ overflow: 'auto', padding: 0 }}>
+                <table className="data-table">
+                    <thead>
                         <tr>
-                            <th style={{ textAlign: 'left', padding: '1rem', color: 'var(--text-muted)' }}>Time</th>
-                            <th style={{ textAlign: 'left', padding: '1rem', color: 'var(--text-muted)' }}>Status</th>
-                            <th style={{ textAlign: 'right', padding: '1rem', color: 'var(--text-muted)' }}>Latency</th>
+                            <th>Time</th>
+                            <th>Status</th>
+                            <th>Detail</th>
+                            <th style={{ textAlign: 'right' }}>Latency</th>
                         </tr>
                     </thead>
                     <tbody>
-                        {tableData.map((r: any) => (
-                            <tr key={r.id} style={{ borderBottom: '1px solid rgba(255,255,255,0.02)' }}>
-                                <td style={{ padding: '0.75rem 1rem' }}>{r.fullTime}</td>
-                                <td style={{ padding: '0.75rem 1rem' }}>
-                                    <span className={r.status === 'up' ? 'status-up' : 'status-down'} style={{ padding: '0.1rem 0.5rem', borderRadius: '4px', fontSize: '0.75rem' }}>
-                                        {r.status.toUpperCase()}
-                                    </span>
+                        {tableData.map((row) => (
+                            <tr key={row.id}>
+                                <td>{row.fullTime}</td>
+                                <td>
+                                    <span className={`status-pill status-${row.status}`}>{row.status}</span>
                                 </td>
-                                <td style={{ padding: '0.75rem 1rem', textAlign: 'right' }}>{r.responseTime}ms</td>
+                                <td style={{ color: 'var(--text-muted)', fontSize: '0.82rem' }}>{row.message || '—'}</td>
+                                <td style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{row.responseTime}ms</td>
                             </tr>
                         ))}
                     </tbody>
                 </table>
-                <div style={{ padding: '1rem', display: 'flex', justifyContent: 'center', gap: '1rem', borderTop: '1px solid var(--border-color)' }}>
-                    <button
-                        className="btn"
-                        disabled={page <= 1}
-                        onClick={() => setPage(p => p - 1)}
-                        style={{ opacity: page <= 1 ? 0.5 : 1 }}
-                    >
+                <div style={{ padding: '1rem', display: 'flex', justifyContent: 'center', gap: '1rem' }}>
+                    <button className="btn btn-secondary" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
                         Previous
                     </button>
-                    <span style={{ display: 'flex', alignItems: 'center', fontSize: '0.9rem', color: 'var(--text-muted)' }}>
+                    <span style={{ display: 'flex', alignItems: 'center', color: 'var(--text-muted)', fontSize: '0.88rem' }}>
                         Page {page} of {totalPages || 1}
                     </span>
-                    <button
-                        className="btn"
-                        disabled={page >= totalPages}
-                        onClick={() => setPage(p => p + 1)}
-                        style={{ opacity: page >= totalPages ? 0.5 : 1 }}
-                    >
+                    <button className="btn btn-secondary" disabled={page >= totalPages} onClick={() => setPage((p) => p + 1)}>
                         Next
                     </button>
                 </div>

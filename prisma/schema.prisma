@@ -8,19 +8,26 @@ datasource db {
 }
 
 model Monitor {
-  id          String        @id @default(cuid())
-  name        String
-  url         String
-  type        String        @default("http") // http, tcp, udp, ping
-  port        Int?          // Optional, for tcp/udp
-  interval    Int           @default(60)
-  status      String        @default("unknown") // up, down, unknown
-  lastChecked DateTime?
-  responseTime Int          @default(0)
-  certExpiry  DateTime?
-  createdAt   DateTime      @default(now())
-  updatedAt   DateTime      @updatedAt
-  results     CheckResult[]
+  id               String        @id @default(cuid())
+  name             String
+  url              String
+  type             String        @default("http") // http, tcp, ping
+  port             Int?
+  interval         Int           @default(60)
+  status           String        @default("unknown") // up, down, unknown, degraded
+  lastChecked      DateTime?
+  responseTime     Int           @default(0)
+  certExpiry       DateTime?
+  retries          Int           @default(2)
+  failThreshold    Int           @default(2)
+  consecutiveFails Int           @default(0)
+  timeoutMs        Int           @default(10000)
+  degradedMs       Int           @default(2000)
+  lastError        String?
+  expectedStatus   Int?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  results          CheckResult[]
 }
 
 model CheckResult {
@@ -29,6 +36,7 @@ model CheckResult {
   monitor      Monitor  @relation(fields: [monitorId], references: [id], onDelete: Cascade)
   status       String   // up, down
   responseTime Int
+  message      String?
   createdAt    DateTime @default(now())
 
   @@index([monitorId])
